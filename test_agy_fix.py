@@ -2,7 +2,7 @@
 """Tests for agy_fix.py — run against temp copies of the real binary only.
 
 Covers:
-  1. pristine 2.40 binary -> status 'unpatched'
+  1. pristine binary -> status 'unpatched'
   2. patch -> 'patched'; only the expected byte ranges change; size unchanged
   3. patch again -> no-op
   4. restore -> byte-identical to pristine
@@ -19,12 +19,35 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TOOL = HERE / "agy_fix.py"
 PY = sys.executable
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import agy_fix as af
 
 # Real install files on this machine (read-only sources for the tests).
 BIN_DIR = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "antigravity" / "resources" / "bin"
 LIVE = BIN_DIR / "language_server.exe"
 PRISTINE = BIN_DIR / "language_server.exe.agybak"
-CURRENT = BIN_DIR / "language_server.exe.bak-20261217-prepatch"
+
+
+def expected_diff_count(before):
+    """Number of value-level byte diffs an unpatched binary should see.
+
+    Counted from the binary itself so the test survives version changes:
+    auth fix bytes, optional plans fix, and every rename occurrence.
+    """
+    total = 0
+    for g in af.AUTH_GATES:
+        st, off = g.state(before)
+        if st == "unpatched":
+            pos = off + g.fix_delta
+            total += sum(1 for i, v in enumerate(g.fix_bytes) if before[pos + i] != v)
+    pst, poff = af.PLANS_GATE.state(before)
+    if pst == "unpatched":
+        pos = poff + af.PLANS_GATE.fix_delta
+        total += sum(1 for i, v in enumerate(af.PLANS_GATE.fix_bytes) if before[pos + i] != v)
+    total += before.count(af.RENAME_FROM)
+    total += before.count(af.LICENSE_RENAME_FROM) + before.count(af.LICENSE_JSON_FROM)
+    return total
 
 
 def sha(p):
@@ -71,12 +94,8 @@ def main():
         after = p.read_bytes()
         assert len(before) == len(after), "size changed"
         diffs = [i for i in range(len(before)) if before[i] != after[i]]
-        # Expected value-level diff positions on a pristine 2.40 binary:
-        #   auth gate  5  (byte 3 is 08->08, unchanged in value)
-        #   plans gate 6
-        #   ineligible 30
-        #   license    4  (2x license_required + 2x licenseRequired)
-        assert len(diffs) == 45, f"expected 45 diff bytes, got {len(diffs)}"
+        expected = expected_diff_count(before)
+        assert len(diffs) == expected, f"expected {expected} diff bytes, got {len(diffs)}"
         assert (p.with_name(p.name + ".agybak")).exists(), "backup missing"
         print(f"[PASS] 2. patched, size unchanged, {len(diffs)} byte diffs, backup created")
 
@@ -104,10 +123,15 @@ def main():
         print("[PASS] 5. already-patched binary detected, patch is a no-op")
 
         # ---- 5b. partial (auth patched, layer-2 missing) -> patch completes it ----
-        if CURRENT.exists():
+        auth_gate = next((g for g in af.AUTH_GATES if g.state(before)[0] == "unpatched"), None)
+        if auth_gate is not None:
             r2 = tmp / "partial" / "language_server.exe"
             r2.parent.mkdir()
-            shutil.copy2(CURRENT, r2)
+            st, off = auth_gate.state(before)
+            buf = bytearray(before)
+            pos = off + auth_gate.fix_delta
+            buf[pos:pos + len(auth_gate.fix_bytes)] = auth_gate.fix_bytes
+            r2.write_bytes(buf)
             assert status(r2) == "partial", status(r2)
             h4 = sha(r2)
             run("--path", str(r2), "patch")
@@ -115,7 +139,7 @@ def main():
             assert sha(r2) != h4
             print("[PASS] 5b. partial binary completed to patched")
         else:
-            print("[SKIP] 5b. prepatch backup absent")
+            print("[SKIP] 5b. no unpatched auth gate on pristine sample")
 
         # ---- 6. dry-run does not write ----
         p2 = tmp / "dry" / "language_server.exe"

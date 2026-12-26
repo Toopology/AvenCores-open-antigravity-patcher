@@ -1,13 +1,13 @@
 # Agy_Fix — Antigravity language_server 地区锁修复
 
-Antigravity 2.40.x（x64）的 `language_server.exe` 有两层地区锁。本工具自动处理这两层锁，全部为等长字节替换，可逐字节还原。
+Antigravity 2.0（x64，已实测 2.40.0 / 2.43.1）的 `language_server.exe` 有两层地区锁。本工具自动处理这两层锁，全部为等长字节替换，可逐字节还原。
 
 ## 两层门控
 
 | 层 | 位置 | 说明 |
 |---|---|---|
 | ① `hasValidAuth` (manager gate) | 代码段 | 2.40 把 token 加载从 disp8（`48 8b <reg> 24`）改成了 disp32（`48 8b 94 24 ....`），旧签名匹配失败。本工具对 disp32 位移通配，同时兼容 2.40 的 `[rsp+0x90]` 与后续版本的 `[rsp+0x88]` 等变体，并保留 2.39 及更早的 disp8 签名。 |
-| ② unified sign-in 拒绝 | 数据段字面量 + 代码段 | Google 服务端返回 `license_required`，客户端按字段名比较。本工具做等长长重命名：`license_required → licenxe_required`（含 JSON `licenseRequired`）、`ineligible → inexigible`（全量 30 处），并处理 `plans` 拒绝跳转（`jne` → 6× `nop`）。 |
+| ② unified sign-in 拒绝 | 数据段字面量 + 代码段 | Google 服务端返回 `license_required`，客户端按字段名比较。本工具做等长长重命名：`license_required → licenxe_required`（含 JSON `licenseRequired`）、`ineligible → inexigible`（全部出现位置，2.40 为 30 处、2.43.1 为 26 处），并在签名存在时处理 `plans` 拒绝跳转（`jne` → 6× `nop`；2.40 有，2.43.1 已无此签名）。 |
 
 ## 用法
 
@@ -64,7 +64,12 @@ failure_kind=license_required
 python test_agy_fix.py
 ```
 
-测试覆盖：原始未打补丁检测 → 打补丁（文件大小不变、45 个差异字节、备份创建）→ 重复打补丁为 no-op → 还原逐字节一致 → 已打补丁检测为 no-op → partial 状态补齐 → dry-run 不写文件。
+测试覆盖：原始未打补丁检测 → 打补丁（文件大小不变、按二进制内容计算的差异字节数、备份创建）→ 重复打补丁为 no-op → 还原逐字节一致 → 已打补丁检测为 no-op → partial 状态补齐 → dry-run 不写文件。
+
+## 适配记录
+
+- **2.40.0 (2026-12-12)**：auth disp32 `[rsp+0x90]` 签名修复；第二层 `ineligible` 30 处、`license_required`/`licenseRequired` 4 处、`plans` 跳转。
+- **2.43.1 (2026-12-26)**：auth disp32 位移变为 `[rsp+0x98]`，通配签名仍唯一匹配（`0x2588002`）；`ineligible` 26 处；`plans` 门控签名不再存在（脚本按可选门控跳过，状态显示 `unknown`，不影响整体 `patched`）。
 
 ## 文件
 
